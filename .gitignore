@@ -1,0 +1,13 @@
+biblioteca/
+.apagando-*/
+*.log
+.venv*/
+venv/
+__pycache__/
+*.pyc
+.env
+.vscode/
+*.png
+*.jpg
+*.zip
+*.7z

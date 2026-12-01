@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Karaoke</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body data-guest="{{ '1' if guest else '' }}">
+<main>
+  <section id="home">
+    <h1>🎤 Karaoke 🎹</h1>
+    {% if guest %}
+    <input id="singer" maxlength="30" placeholder="Seu nome" aria-label="Seu nome" style="width:100%">
+    {% endif %}
+    <details class="card" {% if guest %}hidden{% endif %}>
+      <summary>📱 Entrar na sessão</summary>
+      <p>No celular, conectado ao mesmo Wi-Fi, aponte a câmera para o QR Code:</p>
+      <img id="qr" alt="QR Code para entrar na fila do karaoke">
+      <p id="sessionStatus" class="muted">Carregando...</p>
+    </details>
+    <h2>Fila</h2>
+    <div id="queue"></div>
+    <div class="card">
+      <form id="searchForm">
+        <label for="query">Link do YouTube ou nome da música</label>
+        <div class="row">
+          <input id="query" placeholder="Digite o nome do artista ou música..." autocomplete="off" required>
+          <button>Buscar</button>
+        </div>
+      </form>
+      <p id="searchStatus" class="muted" aria-live="polite"></p>
+      <div id="preview"></div>
+      <div id="results"></div>
+    </div>
+    <div class="row between">
+      <h2>Biblioteca</h2>
+      <input id="filter" class="small" placeholder="Pesquisar...">
+    </div>
+    <div id="library"></div>
+  </section>
+
+  <section id="song" hidden>
+    <button class="back ghost">← Voltar</button>
+    <h1 id="songTitle"></h1>
+    <p id="jobStatus" class="muted" aria-live="polite"></p>
+    <button id="retry" hidden>Tentar de novo</button>
+
+    <div id="lyricsPicker" class="card" hidden>
+      <h2>Escolha a letra</h2>
+      <form id="lyricsForm" class="row">
+        <input id="lyricsQuery" placeholder="Artista e nome da música" required>
+        <button>Buscar</button>
+      </form>
+      <p id="lyricsStatus" class="muted"></p>
+      <div id="lyricsList"></div>
+      <button id="noLyrics" class="ghost">Continuar sem letra</button>
+    </div>
+
+    <button id="openPlayer" hidden>Abrir karaoke</button>
+
+    <div id="player" hidden>
+      <div id="stage">
+        <div id="background"></div>
+        <div id="lines"></div>
+      </div>
+      <div class="row">
+        <button id="play">▶ Tocar</button>
+        <input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Posição">
+        <span id="time">0:00</span>
+      </div>
+      <div class="controls">
+        <label>Instrumental <input type="range" data-track="instrumental" min="0" max="1" step="0.01" value="1"></label>
+        <label>Vocais de suporte <input type="range" data-track="apoio" min="0" max="1" step="0.01" value="1"></label>
+        <label>Vocais originais <input type="range" data-track="principal" min="0" max="1" step="0.01" value="0"></label>
+        <label>Desfoque do fundo <input type="range" id="blur" min="0" max="30" value="8"></label>
+        <label>Brilho do texto <input type="range" id="brightness" min="0.3" max="1" step="0.05" value="1"></label>
+      </div>
+      <div class="controls">
+        <span>Sincronia da letra</span>
+        <button class="ghost" data-offset="-0.5">-0.5s</button>
+        <button class="ghost" data-offset="-0.1">-0.1s</button>
+        <output id="offset">0.0s</output>
+        <button class="ghost" data-offset="0.1">+0.1s</button>
+        <button class="ghost" data-offset="0.5">+0.5s</button>
+        <button id="changeLyrics" class="ghost">Trocar letra</button>
+        <button id="fullscreen" class="ghost" aria-label="Tela cheia">⛶</button>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

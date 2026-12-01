@@ -1,0 +1,359 @@
+const $ = (id) => document.getElementById(id);
+const GUEST = Boolean(document.body.dataset.guest);
+const TRACKS = ["instrumental", "apoio", "principal"];
+let current = null, timer = null, lines = [], activeLine = -1;
+let ctx, buffers = {}, gains = {}, sources = [], playing = false, position = 0, startedAt = 0;
+let loadToken = 0;
+
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+async function api(url, method = "GET", body) {
+  const response = await fetch(url, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `Erro ${response.status}`);
+  return data;
+}
+
+function item(title, detail, thumb, buttons) {
+  const box = el("div", "", "item");
+  if (thumb) { const img = el("img"); img.src = thumb; img.alt = ""; box.append(img); }
+  const info = el("div", "", "info");
+  info.append(el("strong", title), el("small", detail));
+  box.append(info);
+  for (const [label, action, cls] of buttons) {
+    const button = el("button", label, cls);
+    button.onclick = action;
+    box.append(button);
+  }
+  return box;
+}
+
+/* ---------- busca ---------- */
+$("searchForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const button = event.target.querySelector("button");
+  button.disabled = true;
+  $("results").replaceChildren();
+  $("preview").replaceChildren();
+  $("searchStatus").textContent = "Buscando...";
+  try {
+    const found = await api("/api/search?q=" + encodeURIComponent($("query").value));
+    $("searchStatus").textContent = found.length ? "" : "Nada encontrado.";
+    for (const video of found) {
+      const detail = video.channel + (video.duration ? ` · ${clock(video.duration)}` : "");
+      $("results").append(item(video.title, detail, video.thumb, [
+        ["▶", () => preview(video.id), "ghost"],
+        ["Adicionar", () => addSong(video)],
+      ]));
+    }
+  } catch (error) {
+    $("searchStatus").textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+
+function preview(id) {
+  const frame = el("iframe");
+  frame.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1`;
+  frame.allow = "autoplay; encrypted-media";
+  frame.referrerPolicy = "strict-origin-when-cross-origin";
+  frame.title = "Prévia";
+  $("preview").replaceChildren(frame);
+}
+
+async function loadLibrary() {
+  const songs = await api("/api/songs");
+  const term = $("filter").value.toLowerCase();
+  const shown = songs.filter((s) => (s.title + s.channel).toLowerCase().includes(term));
+  $("library").replaceChildren(...shown.map((s) =>
+    item(s.title, s.ready ? s.channel : "Não finalizada", s.thumb, [
+      ["Abrir", () => openSong(s.id)],
+      ["Apagar", () => deleteSong(s), "danger"],
+    ])));
+  if (!shown.length) $("library").append(el("p", "Nenhuma música para mostrar.", "muted"));
+}
+$("filter").oninput = loadLibrary;
+
+async function deleteSong(song) {
+  if (!confirm(`Apagar "${song.title}"? Os arquivos serão removidos e não dá para desfazer.`)) return;
+  try {
+    await api("/api/songs/" + song.id, "DELETE");
+  } catch (error) {
+    alert(error.message);
+  }
+  loadLibrary();
+  loadQueue();
+}
+
+/* ---------- música ---------- */
+async function addSong(video) {
+  try {
+    if (GUEST) {
+      $("searchStatus").textContent = "Adicionando...";
+      await api("/api/queue", "POST", { id: video.id, singer: $("singer").value });
+      $("searchStatus").textContent = "Música adicionada! Toque em Abrir na fila para cantar.";
+      $("results").replaceChildren();
+      $("preview").replaceChildren();
+      loadQueue();
+      return;
+    }
+    await api("/api/songs", "POST", video);
+    openSong(video.id);
+  } catch (error) {
+    $("searchStatus").textContent = error.message;
+  }
+}
+
+async function openSong(id) {
+  resetPlayer();
+  $("preview").replaceChildren();
+  $("home").hidden = true;
+  $("song").hidden = false;
+  const song = await api("/api/songs/" + id);
+  current = { ...song, skipped: false };
+  $("songTitle").textContent = song.title;
+  $("lyricsQuery").value = song.title.replace(/\(.*?\)|\[.*?\]/g, "").trim();
+  $("lyricsPicker").hidden = Boolean(song.lyrics);
+  if (!song.lyrics) searchLyrics();
+  poll(id);
+}
+
+async function poll(id) {
+  clearTimeout(timer);
+  try {
+    const song = await api("/api/songs/" + id);
+    if (!current || current.id !== id) return;
+    current.ready = song.ready;
+    $("jobStatus").textContent = song.job.message;
+    $("retry").hidden = GUEST || song.job.status !== "error";
+    showPlayerIfReady();
+    if (song.job.status === "processing") timer = setTimeout(() => poll(id), 2000);
+  } catch (error) {
+    $("jobStatus").textContent = error.message;
+    timer = setTimeout(() => poll(id), 5000);
+  }
+}
+$("retry").onclick = async () => { await api("/api/songs", "POST", current); poll(current.id); };
+
+function showPlayerIfReady() {
+  const chosen = current.lyrics || current.skipped;
+  $("openPlayer").hidden = !(current.ready && chosen && $("player").hidden);
+}
+
+/* ---------- letra ---------- */
+async function searchLyrics() {
+  const id = current.id;
+  $("lyricsList").replaceChildren();
+  $("lyricsStatus").textContent = "Buscando letras...";
+  try {
+    const found = await api("/api/lyrics?q=" + encodeURIComponent($("lyricsQuery").value));
+    if (!current || current.id !== id) return;
+    $("lyricsStatus").textContent = found.length ? "" : "Nenhuma letra sincronizada. Ajuste a busca.";
+    $("lyricsList").replaceChildren(...found.map((l) =>
+      item(l.title, `${clock(l.duration)} · sincronizada`, null, [["Usar", () => useLyrics(l.lyrics)]])));
+  } catch (error) {
+    $("lyricsStatus").textContent = error.message;
+  }
+}
+$("lyricsForm").onsubmit = (e) => { e.preventDefault(); searchLyrics(); };
+
+async function useLyrics(text) {
+  // No celular, a escolha vale apenas para este aparelho.
+  if (!GUEST) await api("/api/songs/" + current.id, "PATCH", { lyrics: text, offset: 0 });
+  Object.assign(current, { lyrics: text, offset: 0, skipped: !text });
+  $("lyricsPicker").hidden = true;
+  if (!$("player").hidden) renderLyrics();
+  showPlayerIfReady();
+}
+$("noLyrics").onclick = () => useLyrics("");
+$("changeLyrics").onclick = () => { $("lyricsPicker").hidden = false; searchLyrics(); };
+
+function parseLrc(text) {
+  const out = [];
+  for (const row of text.split("\n")) {
+    const match = row.match(/^\[(\d+):(\d+(?:\.\d+)?)\](.*)$/);
+    if (match) out.push({ time: Number(match[1]) * 60 + Number(match[2]), text: match[3].trim() || "♪" });
+  }
+  return out;
+}
+
+function renderLyrics() {
+  lines = parseLrc(current.lyrics || "");
+  activeLine = -1;
+  $("lines").replaceChildren(...lines.map((l) => el("p", l.text)));
+  if (!lines.length) $("lines").append(el("p", "Sem letra"));
+  $("lines").scrollTop = 0;
+  showOffset();
+}
+
+/* offset positivo = letra aparece mais tarde */
+const showOffset = () => { $("offset").textContent = `${(current.offset || 0).toFixed(1)}s`; };
+document.querySelectorAll("[data-offset]").forEach((button) => {
+  button.onclick = () => {
+    current.offset = Math.round(((current.offset || 0) + Number(button.dataset.offset)) * 10) / 10;
+    showOffset();
+    if (!GUEST) api("/api/songs/" + current.id, "PATCH", { offset: current.offset });
+  };
+});
+
+/* ---------- player: as 3 faixas começam no mesmo instante (Web Audio) ---------- */
+$("openPlayer").onclick = async () => {
+  const button = $("openPlayer"), token = loadToken, id = current.id;
+  button.disabled = true;
+  $("jobStatus").textContent = "Carregando as faixas...";
+  try {
+    // No celular, uma taxa menor reduz o uso de memoria das 3 faixas.
+    ctx = ctx || new AudioContext(GUEST ? { sampleRate: 32000 } : {});
+    ctx.resume();
+    const decoded = await Promise.all(TRACKS.map(async (track) => {
+      const response = await fetch(`/audio/${id}/${track}`);
+      if (!response.ok) throw new Error(`Faixa ${track} não encontrada`);
+      return ctx.decodeAudioData(await response.arrayBuffer());
+    }));
+    if (token !== loadToken) return;
+    TRACKS.forEach((track, i) => {
+      buffers[track] = decoded[i];
+      gains[track] = ctx.createGain();
+      gains[track].gain.value = document.querySelector(`[data-track="${track}"]`).value;
+      gains[track].connect(ctx.destination);
+    });
+    $("seek").max = buffers.instrumental.duration;
+    $("background").style.backgroundImage = `url("https://i.ytimg.com/vi/${id}/hqdefault.jpg")`;
+    $("player").hidden = false;
+    button.hidden = true;
+    $("jobStatus").textContent = "";
+    renderLyrics();
+  } catch (error) {
+    $("jobStatus").textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+
+const now = () => (playing ? position + ctx.currentTime - startedAt : position);
+
+function stopSources() {
+  sources.forEach((s) => s.stop());
+  sources = [];
+}
+async function startAudio() {
+  await ctx.resume();
+  const when = ctx.currentTime + 0.05;
+  sources = TRACKS.map((track) => {
+    const source = ctx.createBufferSource();
+    source.buffer = buffers[track];
+    source.connect(gains[track]);
+    source.start(when, Math.min(position, source.buffer.duration));
+    return source;
+  });
+  startedAt = when;
+  playing = true;
+  $("play").textContent = "⏸ Pausar";
+}
+function pauseAudio() {
+  if (!playing) return;
+  position = Math.max(0, now());
+  playing = false;
+  stopSources();
+  $("play").textContent = "▶ Tocar";
+}
+$("play").onclick = () => (playing ? pauseAudio() : startAudio());
+$("seek").oninput = () => {
+  const resume = playing;
+  pauseAudio();
+  position = Number($("seek").value);
+  if (resume) startAudio();
+};
+
+function tick() {
+  if (!$("player").hidden && buffers.instrumental) {
+    let t = Math.max(0, now());
+    if (playing && t >= buffers.instrumental.duration) { pauseAudio(); position = t = 0; }
+    $("seek").value = t;
+    $("time").textContent = clock(t);
+    let index = -1;
+    while (index + 1 < lines.length && lines[index + 1].time <= t - (current.offset || 0)) index++;
+    if (index !== activeLine) {
+      const nodes = $("lines").children;
+      nodes[activeLine]?.classList.remove("active");
+      activeLine = index;
+      const node = nodes[index];
+      node?.classList.add("active");
+      const box = $("lines");
+      box.scrollTo({ top: node ? node.offsetTop - box.clientHeight / 2 : 0, behavior: "smooth" });
+    }
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+document.querySelectorAll("[data-track]").forEach((slider) => {
+  slider.oninput = () => { if (gains[slider.dataset.track]) gains[slider.dataset.track].gain.value = slider.value; };
+});
+$("blur").oninput = (e) => { $("background").style.filter = `blur(${e.target.value}px) brightness(.4)`; };
+$("brightness").oninput = (e) => { $("lines").style.opacity = e.target.value; };
+$("fullscreen").onclick = () =>
+  document.fullscreenElement ? document.exitFullscreen() : $("player").requestFullscreen();
+
+function resetPlayer() {
+  loadToken++;
+  clearTimeout(timer);
+  pauseAudio();
+  position = 0; buffers = {}; gains = {}; lines = []; current = null;
+  for (const id of ["player", "openPlayer", "retry", "lyricsPicker"]) $(id).hidden = true;
+  $("songTitle").textContent = $("jobStatus").textContent = "";
+}
+document.querySelector(".back").onclick = () => {
+  resetPlayer();
+  $("song").hidden = true;
+  $("home").hidden = false;
+  loadLibrary();
+};
+
+/* ---------- fila da sessão ---------- */
+const STATES = { ready: "Pronta", processing: "Processando...", error: "Erro no processamento" };
+let queueShown = "";
+async function loadQueue() {
+  try {
+    const entries = await api("/api/queue");
+    const key = JSON.stringify(entries);
+    if (key !== queueShown) {
+      queueShown = key;
+      $("queue").replaceChildren(...entries.map((e, i) =>
+        item(`${i + 1}. ${e.title}`, `${e.singer} · ${STATES[e.state]}`, e.thumb, [
+          ["Abrir", () => openSong(e.id)],
+          ...(GUEST ? [] : [["Remover", async () => { await api("/api/queue/" + e.entry, "DELETE"); loadQueue(); }, "ghost"]]),
+        ])));
+      if (!entries.length) $("queue").append(el("p", "A fila está vazia.", "muted"));
+    }
+  } catch (error) {
+    queueShown = "";
+    $("queue").replaceChildren(el("p", error.message, "muted"));
+  }
+}
+setInterval(loadQueue, 3000);
+
+// iPhone nao permite tela cheia em elementos da pagina
+$("fullscreen").hidden = !document.fullscreenEnabled;
+if (!GUEST) api("/api/session").then((s) => {
+  $("sessionStatus").textContent = s.url ? "" : "Não consegui gerar o QR Code. Verifique o Wi-Fi.";
+  $("qr").hidden = !s.url;
+  $("qr").onerror = () => {
+    $("qr").hidden = true;
+    $("sessionStatus").textContent = "Erro ao gerar o QR Code. Veja o terminal.";
+  };
+  if (s.url) $("qr").src = "/qr.svg";
+});
+loadQueue();
+loadLibrary();
