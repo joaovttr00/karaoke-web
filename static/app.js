@@ -5,12 +5,12 @@ let current = null, timer = null, lines = [], activeLine = -1;
 let ctx, buffers = {}, gains = {}, sources = [], playing = false, position = 0, startedAt = 0;
 let loadToken = 0;
 let started = false, published = false;
-// No PC, indica uma musica tocando (ou pausada no meio).
-const inUse = () => !GUEST && started && (playing || position > 0);
+// Musica deste aparelho tocando (ou pausada no meio): navegar nao pode encerra-la.
+const inUse = () => started && (playing || position > 0);
 
 function show(view) {
   for (const id of ["home", "song", "live"]) $(id).hidden = id !== view;
-  const onNow = view === "live" || (view === "song" && !GUEST && started);
+  const onNow = view === "live" || (view === "song" && started);
   $("tabHome").classList.toggle("selected", view === "home");
   $("tabNow").classList.toggle("selected", onNow);
 }
@@ -144,7 +144,7 @@ async function addSong(video) {
 
 async function openSong(id) {
   $("preview").replaceChildren();
-  if (!GUEST && started && current?.id === id) return showSong();
+  if (started && current?.id === id) return showSong();
   if (inUse() && !confirm("Abrir outra música vai parar a atual. Continuar?")) return;
   resetPlayer();
   show("song");
@@ -353,8 +353,47 @@ document.querySelectorAll("[data-track]").forEach((slider) => {
 });
 $("blur").oninput = (e) => { $("background").style.filter = `blur(${e.target.value}px) brightness(.4)`; };
 $("brightness").oninput = (e) => { $("lines").style.opacity = e.target.value; };
-$("fullscreen").onclick = () =>
-  document.fullscreenElement ? document.exitFullscreen() : $("player").requestFullscreen();
+
+/* ---------- letra em tela cheia ---------- */
+// A classe "big" cobre a pagina (funciona no iPhone); onde der, tambem esconde as barras do navegador.
+let bigStage = null;
+function rescroll() {
+  for (const box of [$("lines"), $("liveLines")]) box.querySelector(".active")?.classList.remove("active");
+  activeLine = liveActive = -2;
+}
+function openBig(stage) {
+  bigStage = stage;
+  stage.classList.add("big");
+  document.body.classList.add("noScroll");
+  stage.requestFullscreen?.().catch(() => {});
+  rescroll();
+}
+function closeBig() {
+  if (!bigStage) return;
+  bigStage.classList.remove("big");
+  bigStage = null;
+  document.body.classList.remove("noScroll");
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  rescroll();
+}
+document.querySelectorAll(".openBig").forEach((button) => {
+  button.onclick = () => { button.blur(); openBig($(button.dataset.stage)); };
+});
+document.querySelectorAll(".exitBig").forEach((button) => { button.onclick = closeBig; });
+document.addEventListener("fullscreenchange", () => {
+  if (!document.fullscreenElement) closeBig();
+  else rescroll();
+});
+window.addEventListener("resize", () => { if (bigStage) rescroll(); });
+document.addEventListener("keydown", (event) => {
+  if (!bigStage) return;
+  if (event.key === "Escape") closeBig();
+  // espaco toca ou pausa sem sair da tela cheia
+  if (event.code === "Space" && bigStage.id === "stage" && event.target.tagName !== "BUTTON") {
+    event.preventDefault();
+    $("play").click();
+  }
+});
 
 function resetPlayer() {
   loadToken++;
@@ -370,7 +409,7 @@ function resetPlayer() {
   $("songTitle").textContent = $("jobStatus").textContent = "";
 }
 function goHome() {
-  // No PC a musica continua; no celular, o audio local e encerrado como antes.
+  // A musica continua tocando, no PC e no celular.
   if (!inUse()) resetPlayer();
   show("home");
   loadLibrary();
@@ -378,8 +417,8 @@ function goHome() {
 document.querySelector(".back").onclick = goHome;
 $("tabHome").onclick = goHome;
 $("tabNow").onclick = () => {
-  if (!GUEST && started) return showSong();
-  if (GUEST) pauseAudio();
+  // No celular, mostra o player dele se estiver com som; senao, o que toca no PC.
+  if (started && (!GUEST || playing)) return showSong();
   show("live");
   liveActive = -2;
   loadNow();
@@ -412,6 +451,7 @@ async function loadNow() {
     liveAt = (sent + performance.now()) / 2;
     live = data.id ? data : null;
     $("livePlayer").hidden = !live;
+    if (!live && bigStage?.id === "liveStage") closeBig();
     $("liveTitle").textContent = live ? live.title : "Tocando agora";
     $("liveStatus").textContent = !live ? "Nenhuma música tocando no PC agora." :
       live.playing ? "▶ Tocando no PC" : "⏸ Pausada";
@@ -479,8 +519,6 @@ async function loadQueue() {
 }
 setInterval(loadQueue, 3000);
 
-// iPhone nao permite tela cheia em elementos da pagina
-$("fullscreen").hidden = !document.fullscreenEnabled;
 if (!GUEST) api("/api/session").then((s) => {
   $("sessionStatus").textContent = s.url ? "" : "Não consegui gerar o QR Code. Verifique o Wi-Fi.";
   $("qr").hidden = !s.url;
