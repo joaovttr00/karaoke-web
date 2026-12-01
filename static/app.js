@@ -220,7 +220,12 @@ function parseLrc(text) {
 function renderLyrics() {
   lines = parseLrc(current.lyrics || "");
   activeLine = -1;
-  $("lines").replaceChildren(...lines.map((l) => el("p", l.text)));
+  $("lines").replaceChildren(...lines.map((l) => {
+    const node = el("p", l.text);
+    // Clicar na frase quando ela comeca a ser cantada alinha a letra com a musica.
+    node.onclick = () => setOffset(now() - l.time);
+    return node;
+  }));
   if (!lines.length) $("lines").append(el("p", "Sem letra"));
   $("lines").scrollTop = 0;
   showOffset();
@@ -228,13 +233,19 @@ function renderLyrics() {
 
 /* offset positivo = letra aparece mais tarde */
 const showOffset = () => { $("offset").textContent = `${(current.offset || 0).toFixed(1)}s`; };
+function setOffset(value) {
+  // Arredonda para baixo (com folga para decimais) para a frase clicada ja ficar destacada.
+  current.offset = Math.floor(value * 10 + 1e-6) / 10;
+  showOffset();
+  // remove o destaque e faz a letra rolar de novo ate a linha certa
+  $("lines").querySelector(".active")?.classList.remove("active");
+  activeLine = -2;
+  publish();
+  if (!GUEST) api("/api/songs/" + current.id, "PATCH", { offset: current.offset });
+}
 document.querySelectorAll("[data-offset]").forEach((button) => {
-  button.onclick = () => {
-    current.offset = Math.round(((current.offset || 0) + Number(button.dataset.offset)) * 10) / 10;
-    showOffset();
-    publish();
-    if (!GUEST) api("/api/songs/" + current.id, "PATCH", { offset: current.offset });
-  };
+  // soma meio decimo antes de arredondar para baixo: o passo continua exato
+  button.onclick = () => setOffset(Math.round(((current.offset || 0) + Number(button.dataset.offset)) * 10) / 10);
 });
 
 /* ---------- player: as 3 faixas começam no mesmo instante (Web Audio) ---------- */

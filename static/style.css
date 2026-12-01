@@ -43,3 +43,4 @@ button.danger { background:#b3363f; }
 .tabs button { flex:1; padding:12px 8px; }
 .tabs button.selected { background:var(--accent); }
 #liveProgress { flex:1; min-width:0; accent-color:var(--accent); }
+#lines p { cursor:pointer; }
