@@ -126,7 +126,7 @@ queue = []
 queue_lock = threading.Lock()
 # Unicas rotas liberadas para os outros aparelhos da rede.
 GUEST_ENDPOINTS = {"guest", "search", "get_queue", "add_to_queue", "static",
-                   "library", "song", "lyrics", "audio", "delete_song", "get_now"}
+                   "library", "song", "lyrics", "audio", "delete_song", "get_now", "set_now"}
 
 
 def is_host():
@@ -210,13 +210,18 @@ def get_now():
 
 @app.post("/api/now")
 def set_now():
-    # Fora de GUEST_ENDPOINTS: so o PC pode mudar. Exigir JSON barra outros sites.
+    # Qualquer aparelho pode informar o que toca nele. Exigir JSON barra outros sites.
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify(error="Pedido invalido."), 400
+    owner = str(data.get("owner", ""))[:40]
+    by = (str(data.get("by", "")).strip()[:30] or "Convidado") if not is_host() else "PC"
+    if not owner:
+        return jsonify(error="Pedido invalido."), 400
     if data.get("id") is None:
-        with now_lock:
-            now_playing.clear()
+        with now_lock:  # so quem esta tocando pode encerrar
+            if now_playing.get("owner") == owner:
+                now_playing.clear()
         return jsonify(ok=True)
     path = folder(str(data["id"]))
     if not (path / "meta.json").exists():
@@ -231,11 +236,18 @@ def set_now():
         return jsonify(error="Pedido invalido."), 400
     with meta_lock:  # evita ler o arquivo enquanto a sincronia e gravada
         title = read_meta(path)["title"]
-    state = {"id": path.name, "title": title,
-             "lyrics": str(data.get("lyrics") or ""), "playing": data.get("playing") is True,
+    state = {"id": path.name, "title": title, "owner": owner, "by": by,
+             "lyrics": str(data.get("lyrics") or "")[:100000], "playing": data.get("playing") is True,
              "position": position, "duration": duration, "offset": offset,
              "updated": time.monotonic()}
     with now_lock:
+        current = now_playing
+        fresh = current and time.monotonic() - current["updated"] <= 15
+        # Um aparelho pausado nao tira o lugar de outro que esta tocando.
+        # Outro aparelho tocando so e substituido por quem acabou de tocar ou mexer (takeover).
+        if fresh and current["owner"] != owner and current["playing"] and not (
+                state["playing"] and data.get("takeover") is True):
+            return jsonify(ok=True, ignored=True)
         now_playing.clear()
         now_playing.update(state)
     return jsonify(ok=True)

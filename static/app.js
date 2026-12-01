@@ -5,6 +5,8 @@ let current = null, timer = null, lines = [], activeLine = -1;
 let ctx, buffers = {}, gains = {}, sources = [], playing = false, position = 0, startedAt = 0;
 let loadToken = 0;
 let started = false, published = false;
+const OWNER = Math.random().toString(36).slice(2) + Date.now().toString(36);
+const singerName = () => (GUEST ? ($("singer")?.value || "").trim() || "Convidado" : "PC");
 // Musica deste aparelho tocando (ou pausada no meio): navegar nao pode encerra-la.
 const inUse = () => started && (playing || position > 0);
 
@@ -402,7 +404,7 @@ function resetPlayer() {
   pauseAudio();
   if (published) {
     published = false;
-    api("/api/now", "POST", { id: null }).catch(() => {});
+    api("/api/now", "POST", { owner: OWNER, id: null }).catch(() => {});
   }
   position = 0; buffers = {}; gains = {}; lines = []; current = null;
   for (const id of ["player", "openPlayer", "retry", "lyricsPicker"]) $(id).hidden = true;
@@ -426,19 +428,20 @@ $("tabNow").onclick = () => {
 
 /* ---------- tocando agora ---------- */
 // O PC envia o estado a cada mudanca e a cada 2s.
-function publish() {
-  if (GUEST || !started || !current || !buffers.instrumental) return;
+function publish(takeover = true) {
+  if (!started || !current || !buffers.instrumental) return;
   published = true;
   api("/api/now", "POST", {
+    owner: OWNER, by: singerName(), takeover,
     id: current.id, lyrics: current.lyrics || "", offset: current.offset || 0, playing,
     position: Math.min(Math.max(0, now()), buffers.instrumental.duration),
     duration: buffers.instrumental.duration,
   }).catch(() => {});
 }
-if (!GUEST) setInterval(() => {
+setInterval(() => {
   if (!started || !buffers.instrumental) return;
   checkEnd(); // funciona mesmo com a aba em segundo plano
-  publish();
+  publish(false);
 }, 2000);
 
 let live = null, liveAt = 0, liveLines = [], liveActive = -2, liveKey = "", liveBusy = false;
@@ -453,8 +456,8 @@ async function loadNow() {
     $("livePlayer").hidden = !live;
     if (!live && bigStage?.id === "liveStage") closeBig();
     $("liveTitle").textContent = live ? live.title : "Tocando agora";
-    $("liveStatus").textContent = !live ? "Nenhuma música tocando no PC agora." :
-      live.playing ? "▶ Tocando no PC" : "⏸ Pausada";
+    $("liveStatus").textContent = !live ? "Nenhuma música tocando agora." :
+      live.playing ? `▶ Tocando: ${live.by}` : `⏸ Pausada: ${live.by}`;
     if (live && live.id + live.lyrics !== liveKey) {
       liveKey = live.id + live.lyrics;
       liveLines = parseLrc(live.lyrics);
