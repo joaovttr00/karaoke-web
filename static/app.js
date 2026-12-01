@@ -4,6 +4,23 @@ const TRACKS = ["instrumental", "apoio", "principal"];
 let current = null, timer = null, lines = [], activeLine = -1;
 let ctx, buffers = {}, gains = {}, sources = [], playing = false, position = 0, startedAt = 0;
 let loadToken = 0;
+let started = false, published = false;
+// No PC, indica uma musica tocando (ou pausada no meio).
+const inUse = () => !GUEST && started && (playing || position > 0);
+
+function show(view) {
+  for (const id of ["home", "song", "live"]) $(id).hidden = id !== view;
+  const onNow = view === "live" || (view === "song" && !GUEST && started);
+  $("tabHome").classList.toggle("selected", view === "home");
+  $("tabNow").classList.toggle("selected", onNow);
+}
+
+function showSong() {
+  show("song");
+  // forca a letra a rolar de volta para a linha atual
+  $("lines").children[activeLine]?.classList.remove("active");
+  activeLine = -2;
+}
 
 function el(tag, text, cls) {
   const node = document.createElement(tag);
@@ -109,6 +126,16 @@ async function addSong(video) {
       return;
     }
     await api("/api/songs", "POST", video);
+    if (inUse()) {
+      // Nao interrompe a musica atual: a nova vai para a fila.
+      await api("/api/queue", "POST", { id: video.id, singer: "PC" });
+      $("searchStatus").textContent = "Música adicionada à fila. A atual continua.";
+      $("results").replaceChildren();
+      $("preview").replaceChildren();
+      loadQueue();
+      loadLibrary();
+      return;
+    }
     openSong(video.id);
   } catch (error) {
     $("searchStatus").textContent = error.message;
@@ -116,10 +143,11 @@ async function addSong(video) {
 }
 
 async function openSong(id) {
-  resetPlayer();
   $("preview").replaceChildren();
-  $("home").hidden = true;
-  $("song").hidden = false;
+  if (!GUEST && started && current?.id === id) return showSong();
+  if (inUse() && !confirm("Abrir outra música vai parar a atual. Continuar?")) return;
+  resetPlayer();
+  show("song");
   const song = await api("/api/songs/" + id);
   current = { ...song, skipped: false };
   $("songTitle").textContent = song.title;
@@ -175,6 +203,7 @@ async function useLyrics(text) {
   $("lyricsPicker").hidden = true;
   if (!$("player").hidden) renderLyrics();
   showPlayerIfReady();
+  publish();
 }
 $("noLyrics").onclick = () => useLyrics("");
 $("changeLyrics").onclick = () => { $("lyricsPicker").hidden = false; searchLyrics(); };
@@ -203,6 +232,7 @@ document.querySelectorAll("[data-offset]").forEach((button) => {
   button.onclick = () => {
     current.offset = Math.round(((current.offset || 0) + Number(button.dataset.offset)) * 10) / 10;
     showOffset();
+    publish();
     if (!GUEST) api("/api/songs/" + current.id, "PATCH", { offset: current.offset });
   };
 });
@@ -259,7 +289,10 @@ async function startAudio() {
   });
   startedAt = when;
   playing = true;
+  started = true;
   $("play").textContent = "⏸ Pausar";
+  if (!$("song").hidden) show("song");
+  publish();
 }
 function pauseAudio() {
   if (!playing) return;
@@ -267,6 +300,7 @@ function pauseAudio() {
   playing = false;
   stopSources();
   $("play").textContent = "▶ Tocar";
+  publish();
 }
 $("play").onclick = () => (playing ? pauseAudio() : startAudio());
 $("seek").oninput = () => {
@@ -274,12 +308,17 @@ $("seek").oninput = () => {
   pauseAudio();
   position = Number($("seek").value);
   if (resume) startAudio();
+  else publish();
 };
+
+function checkEnd() {
+  if (playing && now() >= buffers.instrumental.duration) { pauseAudio(); position = 0; publish(); }
+}
 
 function tick() {
   if (!$("player").hidden && buffers.instrumental) {
-    let t = Math.max(0, now());
-    if (playing && t >= buffers.instrumental.duration) { pauseAudio(); position = t = 0; }
+    checkEnd();
+    const t = Math.max(0, now());
     $("seek").value = t;
     $("time").textContent = clock(t);
     let index = -1;
@@ -309,17 +348,102 @@ $("fullscreen").onclick = () =>
 function resetPlayer() {
   loadToken++;
   clearTimeout(timer);
+  started = false;
   pauseAudio();
+  if (published) {
+    published = false;
+    api("/api/now", "POST", { id: null }).catch(() => {});
+  }
   position = 0; buffers = {}; gains = {}; lines = []; current = null;
   for (const id of ["player", "openPlayer", "retry", "lyricsPicker"]) $(id).hidden = true;
   $("songTitle").textContent = $("jobStatus").textContent = "";
 }
-document.querySelector(".back").onclick = () => {
-  resetPlayer();
-  $("song").hidden = true;
-  $("home").hidden = false;
+function goHome() {
+  // No PC a musica continua; no celular, o audio local e encerrado como antes.
+  if (!inUse()) resetPlayer();
+  show("home");
   loadLibrary();
+}
+document.querySelector(".back").onclick = goHome;
+$("tabHome").onclick = goHome;
+$("tabNow").onclick = () => {
+  if (!GUEST && started) return showSong();
+  if (GUEST) pauseAudio();
+  show("live");
+  liveActive = -2;
+  loadNow();
 };
+
+/* ---------- tocando agora ---------- */
+// O PC envia o estado a cada mudanca e a cada 2s.
+function publish() {
+  if (GUEST || !started || !current || !buffers.instrumental) return;
+  published = true;
+  api("/api/now", "POST", {
+    id: current.id, lyrics: current.lyrics || "", offset: current.offset || 0, playing,
+    position: Math.min(Math.max(0, now()), buffers.instrumental.duration),
+    duration: buffers.instrumental.duration,
+  }).catch(() => {});
+}
+if (!GUEST) setInterval(() => {
+  if (!started || !buffers.instrumental) return;
+  checkEnd(); // funciona mesmo com a aba em segundo plano
+  publish();
+}, 2000);
+
+let live = null, liveAt = 0, liveLines = [], liveActive = -2, liveKey = "", liveBusy = false;
+async function loadNow() {
+  if ($("live").hidden || liveBusy) return;
+  liveBusy = true;
+  try {
+    const sent = performance.now();
+    const data = await api("/api/now");
+    liveAt = (sent + performance.now()) / 2;
+    live = data.id ? data : null;
+    $("livePlayer").hidden = !live;
+    $("liveTitle").textContent = live ? live.title : "Tocando agora";
+    $("liveStatus").textContent = !live ? "Nenhuma música tocando no PC agora." :
+      live.playing ? "▶ Tocando no PC" : "⏸ Pausada";
+    if (live && live.id + live.lyrics !== liveKey) {
+      liveKey = live.id + live.lyrics;
+      liveLines = parseLrc(live.lyrics);
+      liveActive = -2;
+      $("liveLines").replaceChildren(...liveLines.map((l) => el("p", l.text)));
+      if (!liveLines.length) $("liveLines").append(el("p", "Sem letra"));
+      $("liveBackground").style.backgroundImage = `url("https://i.ytimg.com/vi/${live.id}/hqdefault.jpg")`;
+    }
+  } catch (error) {
+    live = null;
+    $("livePlayer").hidden = true;
+    $("liveStatus").textContent = "Sem conexão com o karaokê. Tentando de novo...";
+  } finally {
+    liveBusy = false;
+  }
+}
+setInterval(loadNow, 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { liveActive = -2; loadNow(); } });
+
+function liveTick() {
+  if (live && !$("live").hidden) {
+    const passed = live.playing ? (performance.now() - liveAt) / 1000 : 0;
+    const t = Math.min(live.position + passed, live.duration);
+    $("liveProgress").max = live.duration;
+    $("liveProgress").value = t;
+    $("liveTime").textContent = `${clock(t)} / ${clock(live.duration)}`;
+    let index = -1;
+    while (index + 1 < liveLines.length && liveLines[index + 1].time <= t - live.offset) index++;
+    if (index !== liveActive) {
+      const box = $("liveLines"), nodes = box.children;
+      box.querySelector(".active")?.classList.remove("active");
+      liveActive = index;
+      const node = nodes[index];
+      node?.classList.add("active");
+      box.scrollTo({ top: node ? node.offsetTop - box.clientHeight / 2 : 0, behavior: "smooth" });
+    }
+  }
+  requestAnimationFrame(liveTick);
+}
+requestAnimationFrame(liveTick);
 
 /* ---------- fila da sessão ---------- */
 const STATES = { ready: "Pronta", processing: "Processando...", error: "Erro no processamento" };

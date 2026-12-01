@@ -8,6 +8,26 @@
 </head>
 <body data-guest="{{ '1' if guest else '' }}">
 <main>
+  <nav class="tabs">
+    <button id="tabHome" class="ghost selected">🏠 Início</button>
+    <button id="tabNow" class="ghost">🎵 Tocando agora</button>
+  </nav>
+
+  <section id="live" hidden>
+    <h1 id="liveTitle">Tocando agora</h1>
+    <p id="liveStatus" class="muted" aria-live="polite"></p>
+    <div id="livePlayer" hidden>
+      <div id="liveStage">
+        <div id="liveBackground"></div>
+        <div id="liveLines"></div>
+      </div>
+      <div class="row">
+        <progress id="liveProgress" max="1" value="0"></progress>
+        <span id="liveTime">0:00</span>
+      </div>
+    </div>
+  </section>
+
   <section id="home">
     <h1>🎤 Karaoke 🎹</h1>
     {% if guest %}

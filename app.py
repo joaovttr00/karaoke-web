@@ -1,4 +1,4 @@
-import io, json, os, re, shutil, socket, subprocess, sys, threading, uuid, urllib.parse, urllib.request
+import io, json, math, os, re, shutil, socket, subprocess, sys, threading, time, uuid, urllib.parse, urllib.request
 from pathlib import Path
 
 from flask import Flask, Response, abort, jsonify, render_template, request, send_from_directory
@@ -126,7 +126,7 @@ queue = []
 queue_lock = threading.Lock()
 # Unicas rotas liberadas para os outros aparelhos da rede.
 GUEST_ENDPOINTS = {"guest", "search", "get_queue", "add_to_queue", "static",
-                   "library", "song", "lyrics", "audio", "delete_song"}
+                   "library", "song", "lyrics", "audio", "delete_song", "get_now"}
 
 
 def is_host():
@@ -186,6 +186,59 @@ def guest():
 def session_info():
     ip = lan_ip()
     return jsonify(url=f"http://{ip}:{PORT}/fila" if ip else None)
+
+
+# "Tocando agora": o PC informa o que esta tocando e os outros aparelhos consultam.
+now_playing = {}
+now_lock = threading.Lock()
+
+
+@app.get("/api/now")
+def get_now():
+    with now_lock:
+        state = dict(now_playing)
+    if not state or not (LIB / state["id"] / "meta.json").exists():
+        return jsonify(id=None)
+    elapsed = time.monotonic() - state.pop("updated")
+    # Sem noticias do PC por muito tempo: a pagina foi fechada ou o PC dormiu.
+    if elapsed > 15:
+        return jsonify(id=None)
+    if state["playing"]:
+        state["position"] = min(state["position"] + elapsed, state["duration"])
+    return jsonify(state)
+
+
+@app.post("/api/now")
+def set_now():
+    # Fora de GUEST_ENDPOINTS: so o PC pode mudar. Exigir JSON barra outros sites.
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="Pedido invalido."), 400
+    if data.get("id") is None:
+        with now_lock:
+            now_playing.clear()
+        return jsonify(ok=True)
+    path = folder(str(data["id"]))
+    if not (path / "meta.json").exists():
+        with now_lock:
+            now_playing.clear()
+        return jsonify(error="Musica nao encontrada."), 404
+    try:
+        position, duration, offset = (float(data[k]) for k in ("position", "duration", "offset"))
+    except (KeyError, TypeError, ValueError):
+        return jsonify(error="Pedido invalido."), 400
+    if not all(map(math.isfinite, (position, duration, offset))):
+        return jsonify(error="Pedido invalido."), 400
+    with meta_lock:  # evita ler o arquivo enquanto a sincronia e gravada
+        title = read_meta(path)["title"]
+    state = {"id": path.name, "title": title,
+             "lyrics": str(data.get("lyrics") or ""), "playing": data.get("playing") is True,
+             "position": position, "duration": duration, "offset": offset,
+             "updated": time.monotonic()}
+    with now_lock:
+        now_playing.clear()
+        now_playing.update(state)
+    return jsonify(ok=True)
 
 
 @app.get("/qr.svg")
